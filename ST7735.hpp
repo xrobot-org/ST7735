@@ -14,7 +14,6 @@ depends: []
 #include "gpio.hpp"
 #include "libxr_type.hpp"
 #include "pwm.hpp"
-#include "semaphore.hpp"
 #include "spi.hpp"
 #include "thread.hpp"
 
@@ -212,20 +211,20 @@ class ST7735
       ScreenType type = ST7735::ScreenType::SCREEN_0_9,
       Orientation orientation = ST7735::Orientation::LANDSCAPE,
       PixelFormat format = ST7735::PixelFormat::FORMAT_RGB565)
-      : panel_(panel), type_(type), orientation_(orientation), color_coding_(format)
+      : panel_(panel),
+        type_(type),
+        orientation_(orientation),
+        color_coding_(format),
+        st7735_spi_rs_(std::addressof(spi_rs)),
+        st7735_pwm_(std::addressof(pwm)),
+        spi_dev_(spi.RegisterDevice(&spi_cs, false)),
+        spi_lock_(LibXR::MakeSync(spi_dev_.Lock)),
+        spi_write_(LibXR::MakeSync(spi_dev_.Write))
   {
-    st7735_spi_cs_ = std::addressof(spi_cs);
-    st7735_spi_rs_ = std::addressof(spi_rs);
-    st7735_pwm_ = std::addressof(pwm);
-    st7735_spi_ = std::addressof(spi);
-
-    st7735_spi_cs_->SetConfig({.direction = LibXR::GPIO::Direction::OUTPUT_PUSH_PULL,
-                               .pull = LibXR::GPIO::Pull::NONE});
-
     st7735_spi_rs_->SetConfig({.direction = LibXR::GPIO::Direction::OUTPUT_PUSH_PULL,
                                .pull = LibXR::GPIO::Pull::NONE});
 
-    st7735_spi_cs_->Write(true);
+    spi_cs.Write(true);
     st7735_spi_rs_->Write(true);
 
     st7735_pwm_->SetConfig({.frequency = 10000});
@@ -234,8 +233,14 @@ class ST7735
 
     SetBrightness(1.0f);
 
-    st7735_spi_->SetConfig({.clock_polarity = LibXR::SPI::ClockPolarity::LOW,
-                            .clock_phase = LibXR::SPI::ClockPhase::EDGE_1});
+    {
+      auto guard = spi_lock_();
+      if (guard.Error() == LibXR::ErrorCode::OK)
+      {
+        spi_dev_.GetBus().SetConfig({.clock_polarity = LibXR::SPI::ClockPolarity::LOW,
+                                     .clock_phase = LibXR::SPI::ClockPhase::EDGE_1});
+      }
+    }
 
     Init();
 
@@ -259,15 +264,25 @@ class ST7735
    */
   void WriteReg(uint8_t reg, LibXR::RawData data)
   {
-    st7735_spi_cs_->Write(false);
-    st7735_spi_rs_->Write(false);
-    st7735_spi_->Write(reg, spi_op_);
-    st7735_spi_rs_->Write(true);
-    if (data.size_ > 0)
+    auto guard = spi_lock_();
+    if (guard.Error() != LibXR::ErrorCode::OK)
     {
-      st7735_spi_->Write(data, spi_op_);
+      return;
     }
-    st7735_spi_cs_->Write(true);
+    auto* lock = guard.GetLock();
+    if (spi_dev_.Select(lock) != LibXR::ErrorCode::OK)
+    {
+      return;
+    }
+    st7735_spi_rs_->Write(false);
+    const LibXR::ErrorCode cmd_err =
+        spi_write_(LibXR::ConstRawData(&reg, sizeof(reg)), lock);
+    st7735_spi_rs_->Write(true);
+    if (cmd_err == LibXR::ErrorCode::OK && data.size_ > 0 && data.addr_ != nullptr)
+    {
+      (void)spi_write_(LibXR::ConstRawData(data.addr_, data.size_), lock);
+    }
+    (void)spi_dev_.Deselect(lock);
   }
 
   /**
@@ -279,9 +294,11 @@ class ST7735
    */
   void SendData(LibXR::RawData data)
   {
-    st7735_spi_cs_->Write(false);
-    st7735_spi_->Write(data, spi_op_);
-    st7735_spi_cs_->Write(true);
+    if (data.size_ == 0 || data.addr_ == nullptr)
+    {
+      return;
+    }
+    (void)spi_write_(LibXR::ConstRawData(data.addr_, data.size_));
   }
 
   /**
@@ -926,12 +943,11 @@ class ST7735
   Orientation orientation_ = Orientation::LANDSCAPE_ROT180;
   PixelFormat color_coding_ = PixelFormat::FORMAT_RGB565;
 
-  LibXR::GPIO *st7735_spi_cs_, *st7735_spi_rs_;
+  LibXR::GPIO* st7735_spi_rs_;
   LibXR::PWM* st7735_pwm_;
-  LibXR::SPI* st7735_spi_;
+  LibXR::SPIDevice spi_dev_;
+  LibXR::Sync<&LibXR::SPIDevice::Lock> spi_lock_;
+  LibXR::Sync<&LibXR::SPIDevice::Write> spi_write_;
 
   uint32_t width_ = 0, height_ = 0;
-
-  LibXR::Semaphore spi_sem_;
-  LibXR::SPI::OperationRW spi_op_ = LibXR::SPI::OperationRW(spi_sem_);
 };

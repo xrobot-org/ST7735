@@ -640,18 +640,25 @@ class ST7735
   void FillRect(uint32_t Xpos, uint32_t Ypos, uint32_t Width, uint32_t Height,
                 uint32_t Color)
   {
-    if (((Xpos + Width) > width_) || ((Ypos + Height) > height_)) return;
+    if (Width == 0 || Height == 0 || Xpos >= width_ || Ypos >= height_ ||
+        Width > width_ - Xpos || Height > height_ - Ypos)
+    {
+      return;
+    }
 
     SetWindow(Xpos, Ypos, Xpos + Width - 1, Ypos + Height - 1);
 
-    // 分配整块颜色数据 / Allocate a block of color data
+    // 分配局部小块颜色缓冲区 / Allocate a bounded stack color buffer
     uint32_t pixelCount = Width * Height;
-    static uint8_t buf[2048];  // 2KB
+    uint8_t buf[256];
     uint32_t remain = pixelCount;
-    uint8_t hi = Color >> 8, lo = Color & 0xFF;
+    uint8_t hi = static_cast<uint8_t>(Color >> 8);
+    uint8_t lo = static_cast<uint8_t>(Color & 0xFF);
+    constexpr uint32_t MAX_PIXELS = sizeof(buf) / 2;
+    const uint32_t fill_pixels = remain < MAX_PIXELS ? remain : MAX_PIXELS;
 
     // 填充缓冲区 / Fill the buffer
-    for (uint32_t i = 0; i < sizeof(buf) / 2; ++i)
+    for (uint32_t i = 0; i < fill_pixels; ++i)
     {
       buf[2 * i] = hi;
       buf[2 * i + 1] = lo;
@@ -660,7 +667,7 @@ class ST7735
     // 分批发送 / Send in batches
     while (remain > 0)
     {
-      uint32_t chunk = remain > (sizeof(buf) / 2) ? (sizeof(buf) / 2) : remain;
+      uint32_t chunk = remain > MAX_PIXELS ? MAX_PIXELS : remain;
       SendData({buf, chunk * 2});
       remain -= chunk;
     }
@@ -789,7 +796,11 @@ class ST7735
   void ShowString(uint16_t point_color, uint16_t back_color, uint16_t x, uint16_t y,
                   uint16_t width, uint16_t height, uint8_t size, const char* data)
   {
-    uint8_t x0 = x;
+    if (data == nullptr)
+    {
+      return;
+    }
+    uint16_t x0 = x;
     width += x;
     height += y;
     while ((*data <= '~') && (*data >= ' '))
@@ -826,13 +837,18 @@ class ST7735
   void ShowChar(uint16_t point_color, uint16_t back_color, uint16_t x, uint16_t y,
                 uint8_t num, uint8_t size)
   {
+    if ((size != 12 && size != 16) || num < ' ' || num > '~')
+    {
+      return;
+    }
+
     uint8_t temp, t1, t;
     uint16_t y0 = y;
     uint16_t x0 = x;
     uint16_t colortemp = point_color;
 
     uint16_t length = size == 12 ? 6 : 8;
-    static uint16_t write[16 * 8] = {0};
+    uint16_t write[16 * 8] = {0};
     uint16_t count;
 
     num = num - ' ';
@@ -900,7 +916,8 @@ class ST7735
   void FillRGBRect(uint32_t Xpos, uint32_t Ypos, uint8_t* pData, uint32_t Width,
                    uint32_t Height)
   {
-    if (((Xpos + Width) > width_) || ((Ypos + Height) > height_))
+    if (pData == nullptr || Width == 0 || Height == 0 || Xpos >= width_ ||
+        Ypos >= height_ || Width > width_ - Xpos || Height > height_ - Ypos)
     {
       return;
     }
